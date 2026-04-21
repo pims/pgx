@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -131,9 +132,9 @@ func DefaultTraceLogConfig() *TraceLogConfig {
 	}
 }
 
-// TraceLog implements pgx.QueryTracer, pgx.BatchTracer, pgx.ConnectTracer, pgx.CopyFromTracer, pgxpool.AcquireTracer,
-// and pgxpool.ReleaseTracer. Logger and LogLevel are required. Config will be automatically initialized on the
-// first use if nil.
+// TraceLog implements pgx.QueryTracer, pgx.BatchTracer, pgx.ConnectTracer, pgx.CopyFromTracer,
+// pgconn.ConnectTracer, pgxpool.AcquireTracer, and pgxpool.ReleaseTracer. Logger and LogLevel are required.
+// Config will be automatically initialized on the first use if nil.
 type TraceLog struct {
 	Logger   Logger
 	LogLevel LogLevel
@@ -163,6 +164,10 @@ const (
 	tracelogConnectCtxKey
 	tracelogPrepareCtxKey
 	tracelogAcquireCtxKey
+	tracelogResolveCtxKey
+	tracelogDialCtxKey
+	tracelogTLSCtxKey
+	tracelogAuthCtxKey
 )
 
 type traceQueryData struct {
@@ -385,6 +390,106 @@ func (tl *TraceLog) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData)
 	if tl.shouldLog(LogLevelDebug) {
 		// there is no context on the TraceRelease callback
 		tl.log(context.Background(), data.Conn, LogLevelDebug, "Release", map[string]any{})
+	}
+}
+
+// pgconn.ConnectTracer implementation
+
+type traceResolveData struct {
+	startTime time.Time
+	host      string
+}
+
+func (tl *TraceLog) TracePgconnResolve(ctx context.Context, data pgconn.TraceConnectResolveData) context.Context {
+	return context.WithValue(ctx, tracelogResolveCtxKey, &traceResolveData{startTime: time.Now(), host: data.Host})
+}
+
+func (tl *TraceLog) TracePgconnResolveDone(ctx context.Context, data pgconn.TraceConnectResolveDoneData) {
+	tl.ensureConfig()
+	d := ctx.Value(tracelogResolveCtxKey).(*traceResolveData)
+	interval := time.Since(d.startTime)
+	if data.Err != nil {
+		if tl.shouldLog(LogLevelError) {
+			tl.Logger.Log(ctx, LogLevelError, "Resolve", map[string]any{"host": d.host, tl.Config.TimeKey: interval, "err": data.Err})
+		}
+		return
+	}
+	if tl.shouldLog(LogLevelDebug) {
+		tl.Logger.Log(ctx, LogLevelDebug, "Resolve", map[string]any{"host": d.host, "addrs": data.Addrs, tl.Config.TimeKey: interval})
+	}
+}
+
+type traceDialData struct {
+	startTime time.Time
+	network   string
+	address   string
+	host      string
+}
+
+func (tl *TraceLog) TracePgconnDial(ctx context.Context, data pgconn.TraceConnectDialData) context.Context {
+	return context.WithValue(ctx, tracelogDialCtxKey, &traceDialData{startTime: time.Now(), network: data.Network, address: data.Address, host: data.Host})
+}
+
+func (tl *TraceLog) TracePgconnDialDone(ctx context.Context, data pgconn.TraceConnectDialDoneData) {
+	tl.ensureConfig()
+	d := ctx.Value(tracelogDialCtxKey).(*traceDialData)
+	interval := time.Since(d.startTime)
+	if data.Err != nil {
+		if tl.shouldLog(LogLevelError) {
+			tl.Logger.Log(ctx, LogLevelError, "Dial", map[string]any{"network": d.network, "address": d.address, "host": d.host, tl.Config.TimeKey: interval, "err": data.Err})
+		}
+		return
+	}
+	if tl.shouldLog(LogLevelDebug) {
+		tl.Logger.Log(ctx, LogLevelDebug, "Dial", map[string]any{"network": d.network, "address": d.address, "host": d.host, tl.Config.TimeKey: interval})
+	}
+}
+
+type traceTLSData struct {
+	startTime time.Time
+	host      string
+}
+
+func (tl *TraceLog) TracePgconnTLS(ctx context.Context, data pgconn.TraceConnectTLSData) context.Context {
+	return context.WithValue(ctx, tracelogTLSCtxKey, &traceTLSData{startTime: time.Now(), host: data.Host})
+}
+
+func (tl *TraceLog) TracePgconnTLSDone(ctx context.Context, data pgconn.TraceConnectTLSDoneData) {
+	tl.ensureConfig()
+	d := ctx.Value(tracelogTLSCtxKey).(*traceTLSData)
+	interval := time.Since(d.startTime)
+	if data.Err != nil {
+		if tl.shouldLog(LogLevelError) {
+			tl.Logger.Log(ctx, LogLevelError, "TLS", map[string]any{"host": d.host, tl.Config.TimeKey: interval, "err": data.Err})
+		}
+		return
+	}
+	if tl.shouldLog(LogLevelDebug) {
+		tl.Logger.Log(ctx, LogLevelDebug, "TLS", map[string]any{"host": d.host, tl.Config.TimeKey: interval})
+	}
+}
+
+type traceAuthData struct {
+	startTime time.Time
+	host      string
+}
+
+func (tl *TraceLog) TracePgconnAuth(ctx context.Context, data pgconn.TraceConnectAuthData) context.Context {
+	return context.WithValue(ctx, tracelogAuthCtxKey, &traceAuthData{startTime: time.Now(), host: data.Host})
+}
+
+func (tl *TraceLog) TracePgconnAuthDone(ctx context.Context, data pgconn.TraceConnectAuthDoneData) {
+	tl.ensureConfig()
+	d := ctx.Value(tracelogAuthCtxKey).(*traceAuthData)
+	interval := time.Since(d.startTime)
+	if data.Err != nil {
+		if tl.shouldLog(LogLevelError) {
+			tl.Logger.Log(ctx, LogLevelError, "Auth", map[string]any{"host": d.host, tl.Config.TimeKey: interval, "err": data.Err})
+		}
+		return
+	}
+	if tl.shouldLog(LogLevelDebug) {
+		tl.Logger.Log(ctx, LogLevelDebug, "Auth", map[string]any{"host": d.host, tl.Config.TimeKey: interval})
 	}
 }
 

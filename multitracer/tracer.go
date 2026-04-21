@@ -5,19 +5,21 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Tracer can combine several tracers into one.
 // You can use New to automatically split tracers by interface.
 type Tracer struct {
-	QueryTracers       []pgx.QueryTracer
-	BatchTracers       []pgx.BatchTracer
-	CopyFromTracers    []pgx.CopyFromTracer
-	PrepareTracers     []pgx.PrepareTracer
-	ConnectTracers     []pgx.ConnectTracer
-	PoolAcquireTracers []pgxpool.AcquireTracer
-	PoolReleaseTracers []pgxpool.ReleaseTracer
+	QueryTracers         []pgx.QueryTracer
+	BatchTracers         []pgx.BatchTracer
+	CopyFromTracers      []pgx.CopyFromTracer
+	PrepareTracers       []pgx.PrepareTracer
+	ConnectTracers       []pgx.ConnectTracer
+	PgconnConnectTracers []pgconn.ConnectTracer
+	PoolAcquireTracers   []pgxpool.AcquireTracer
+	PoolReleaseTracers   []pgxpool.ReleaseTracer
 }
 
 // New returns new Tracer from tracers with automatically split tracers by interface.
@@ -41,6 +43,10 @@ func New(tracers ...pgx.QueryTracer) *Tracer {
 
 		if connectTracer, ok := tracer.(pgx.ConnectTracer); ok {
 			t.ConnectTracers = append(t.ConnectTracers, connectTracer)
+		}
+
+		if pgconnConnectTracer, ok := tracer.(pgconn.ConnectTracer); ok {
+			t.PgconnConnectTracers = append(t.PgconnConnectTracers, pgconnConnectTracer)
 		}
 
 		if poolAcquireTracer, ok := tracer.(pgxpool.AcquireTracer); ok {
@@ -128,6 +134,60 @@ func (t *Tracer) TraceConnectStart(ctx context.Context, data pgx.TraceConnectSta
 func (t *Tracer) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEndData) {
 	for _, tracer := range t.ConnectTracers {
 		tracer.TraceConnectEnd(ctx, data)
+	}
+}
+
+// pgconn.ConnectTracer implementation
+
+func (t *Tracer) TracePgconnResolve(ctx context.Context, data pgconn.TraceConnectResolveData) context.Context {
+	for _, tracer := range t.PgconnConnectTracers {
+		ctx = tracer.TracePgconnResolve(ctx, data)
+	}
+	return ctx
+}
+
+func (t *Tracer) TracePgconnResolveDone(ctx context.Context, data pgconn.TraceConnectResolveDoneData) {
+	for _, tracer := range t.PgconnConnectTracers {
+		tracer.TracePgconnResolveDone(ctx, data)
+	}
+}
+
+func (t *Tracer) TracePgconnDial(ctx context.Context, data pgconn.TraceConnectDialData) context.Context {
+	for _, tracer := range t.PgconnConnectTracers {
+		ctx = tracer.TracePgconnDial(ctx, data)
+	}
+	return ctx
+}
+
+func (t *Tracer) TracePgconnDialDone(ctx context.Context, data pgconn.TraceConnectDialDoneData) {
+	for _, tracer := range t.PgconnConnectTracers {
+		tracer.TracePgconnDialDone(ctx, data)
+	}
+}
+
+func (t *Tracer) TracePgconnTLS(ctx context.Context, data pgconn.TraceConnectTLSData) context.Context {
+	for _, tracer := range t.PgconnConnectTracers {
+		ctx = tracer.TracePgconnTLS(ctx, data)
+	}
+	return ctx
+}
+
+func (t *Tracer) TracePgconnTLSDone(ctx context.Context, data pgconn.TraceConnectTLSDoneData) {
+	for _, tracer := range t.PgconnConnectTracers {
+		tracer.TracePgconnTLSDone(ctx, data)
+	}
+}
+
+func (t *Tracer) TracePgconnAuth(ctx context.Context, data pgconn.TraceConnectAuthData) context.Context {
+	for _, tracer := range t.PgconnConnectTracers {
+		ctx = tracer.TracePgconnAuth(ctx, data)
+	}
+	return ctx
+}
+
+func (t *Tracer) TracePgconnAuthDone(ctx context.Context, data pgconn.TraceConnectAuthDoneData) {
+	for _, tracer := range t.PgconnConnectTracers {
+		tracer.TracePgconnAuthDone(ctx, data)
 	}
 }
 

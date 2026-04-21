@@ -273,6 +273,10 @@ func connect(ctx context.Context, config *ConnConfig) (c *Conn, err error) {
 		config.Config.OnNotification = c.bufferNotifications
 	}
 
+	if connectTracer, ok := config.Tracer.(pgconn.ConnectTracer); ok {
+		config.Config.Tracer = connectTracer
+	}
+
 	c.pgConn, err = pgconn.ConnectConfig(ctx, &config.Config)
 	if err != nil {
 		return nil, err

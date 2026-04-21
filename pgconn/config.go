@@ -83,6 +83,10 @@ type Config struct {
 	// that you close on FATAL errors by returning false.
 	OnPgError PgErrorHandler
 
+	// Tracer provides hooks for tracing the connection establishment sub-steps. If set, the tracer will be called
+	// during DNS resolution, dialing, TLS negotiation, and authentication.
+	Tracer ConnectTracer
+
 	createdByParseConfig bool // Used to enforce created by ParseConfig rule.
 }
 

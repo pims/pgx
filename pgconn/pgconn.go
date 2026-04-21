@@ -204,7 +204,13 @@ func buildConnectOneConfigs(ctx context.Context, config *Config) ([]*connectOneC
 			continue
 		}
 
+		if config.Tracer != nil {
+			ctx = config.Tracer.TracePgconnResolve(ctx, TraceConnectResolveData{Host: fb.Host})
+		}
 		ips, err := config.LookupFunc(ctx, fb.Host)
+		if config.Tracer != nil {
+			config.Tracer.TracePgconnResolveDone(ctx, TraceConnectResolveDoneData{Host: fb.Host, Addrs: ips, Err: err})
+		}
 		if err != nil {
 			allErrors = append(allErrors, err)
 			continue
@@ -318,12 +324,30 @@ func connectOne(ctx context.Context, config *Config, connectConfig *connectOneCo
 		return e
 	}
 
+	if config.Tracer != nil {
+		ctx = config.Tracer.TracePgconnDial(ctx, TraceConnectDialData{
+			Network: connectConfig.network,
+			Address: connectConfig.address,
+			Host:    connectConfig.originalHostname,
+		})
+	}
 	pgConn.conn, err = config.DialFunc(ctx, connectConfig.network, connectConfig.address)
+	if config.Tracer != nil {
+		config.Tracer.TracePgconnDialDone(ctx, TraceConnectDialDoneData{
+			Network: connectConfig.network,
+			Address: connectConfig.address,
+			Host:    connectConfig.originalHostname,
+			Err:     err,
+		})
+	}
 	if err != nil {
 		return nil, newPerDialConnectError("dial error", err)
 	}
 
 	if connectConfig.tlsConfig != nil {
+		if config.Tracer != nil {
+			ctx = config.Tracer.TracePgconnTLS(ctx, TraceConnectTLSData{Host: connectConfig.originalHostname})
+		}
 		pgConn.contextWatcher = ctxwatch.NewContextWatcher(&DeadlineContextWatcherHandler{Conn: pgConn.conn})
 		pgConn.contextWatcher.Watch(ctx)
 		var (
@@ -336,6 +360,9 @@ func connectOne(ctx context.Context, config *Config, connectConfig *connectOneCo
 			tlsConn, err = startTLS(pgConn.conn, connectConfig.tlsConfig)
 		}
 		pgConn.contextWatcher.Unwatch() // Always unwatch `netConn` after TLS.
+		if config.Tracer != nil {
+			config.Tracer.TracePgconnTLSDone(ctx, TraceConnectTLSDoneData{Host: connectConfig.originalHostname, Err: err})
+		}
 		if err != nil {
 			pgConn.conn.Close()
 			return nil, newPerDialConnectError("tls error", err)
@@ -388,10 +415,18 @@ func connectOne(ctx context.Context, config *Config, connectConfig *connectOneCo
 		return nil, newPerDialConnectError("failed to write startup message", err)
 	}
 
+	if config.Tracer != nil {
+		ctx = config.Tracer.TracePgconnAuth(ctx, TraceConnectAuthData{Host: connectConfig.originalHostname})
+	}
+
+	var authMethod string
 	for {
 		msg, err := pgConn.receiveMessage()
 		if err != nil {
 			pgConn.conn.Close()
+			if config.Tracer != nil {
+				config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, Err: err})
+			}
 			if err, ok := err.(*PgError); ok {
 				return nil, newPerDialConnectError("server error", err)
 			}
@@ -405,31 +440,50 @@ func connectOne(ctx context.Context, config *Config, connectConfig *connectOneCo
 
 		case *pgproto3.AuthenticationOk:
 		case *pgproto3.AuthenticationCleartextPassword:
+			authMethod = "cleartext"
 			err = pgConn.txPasswordMessage(pgConn.config.Password)
 			if err != nil {
 				pgConn.conn.Close()
+				if config.Tracer != nil {
+					config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, AuthMethod: "cleartext", Err: err})
+				}
 				return nil, newPerDialConnectError("failed to write password message", err)
 			}
 		case *pgproto3.AuthenticationMD5Password:
+			authMethod = "md5"
 			digestedPassword := "md5" + hexMD5(hexMD5(pgConn.config.Password+pgConn.config.User)+string(msg.Salt[:]))
 			err = pgConn.txPasswordMessage(digestedPassword)
 			if err != nil {
 				pgConn.conn.Close()
+				if config.Tracer != nil {
+					config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, AuthMethod: "md5", Err: err})
+				}
 				return nil, newPerDialConnectError("failed to write password message", err)
 			}
 		case *pgproto3.AuthenticationSASL:
+			authMethod = "sasl/scram-sha-256"
 			err = pgConn.scramAuth(msg.AuthMechanisms)
 			if err != nil {
 				pgConn.conn.Close()
+				if config.Tracer != nil {
+					config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, AuthMethod: "sasl/scram-sha-256", Err: err})
+				}
 				return nil, newPerDialConnectError("failed SASL auth", err)
 			}
 		case *pgproto3.AuthenticationGSS:
+			authMethod = "gss"
 			err = pgConn.gssAuth()
 			if err != nil {
 				pgConn.conn.Close()
+				if config.Tracer != nil {
+					config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, AuthMethod: "gss", Err: err})
+				}
 				return nil, newPerDialConnectError("failed GSS auth", err)
 			}
 		case *pgproto3.ReadyForQuery:
+			if config.Tracer != nil {
+				config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, AuthMethod: authMethod})
+			}
 			pgConn.status = connStatusIdle
 			if config.ValidateConnect != nil {
 				// ValidateConnect may execute commands that cause the context to be watched again. Unwatch first to avoid
@@ -453,9 +507,16 @@ func connectOne(ctx context.Context, config *Config, connectConfig *connectOneCo
 			// handled by ReceiveMessage
 		case *pgproto3.ErrorResponse:
 			pgConn.conn.Close()
-			return nil, newPerDialConnectError("server error", ErrorResponseToPgError(msg))
+			pgErr := ErrorResponseToPgError(msg)
+			if config.Tracer != nil {
+				config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, Err: pgErr})
+			}
+			return nil, newPerDialConnectError("server error", pgErr)
 		default:
 			pgConn.conn.Close()
+			if config.Tracer != nil {
+				config.Tracer.TracePgconnAuthDone(ctx, TraceConnectAuthDoneData{Host: connectConfig.originalHostname, Err: err})
+			}
 			return nil, newPerDialConnectError("received unexpected message", err)
 		}
 	}
